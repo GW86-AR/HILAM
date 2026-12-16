@@ -20,7 +20,7 @@
     "action": "./share-target",
     "method": "POST",
     "enctype": "multipart/form-data",
-    "params": { "title": "title", "text": "text", "files": [{ "name": "file", "accept": ["text/html", ".html", ".htm"] }] }
+    "params": { "title": "title", "text": "text", "files": [{ "name": "file", "accept": ["text/html", ".html", ".htm", "application/json", ".json"] }] }
   },
   "file_handlers": [{ "action": "./", "accept": { "text/html": [".html", ".htm"] } }]
 }

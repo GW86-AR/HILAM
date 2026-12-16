@@ -68,18 +68,38 @@
   #viewer[hidden] { display: none; }
   #frame { border: 0; width: 100%; height: 100%; display: block; }
   .ver { color: var(--muted); font-size: 11px; text-align: center; margin-top: 30px; }
+  .moved { border: 2px solid var(--accent); border-radius: 12px; padding: 12px 14px; margin: 4px 0 14px; background: #fff7f0; }
+  .moved h2 { margin: 0 0 6px; color: #b4500f; }
+  .moved ol { padding-left: 20px; margin: 8px 0 0; } .moved li { margin: 8px 0; } .moved .btn { margin-top: 4px; }
+  .bk { display: flex; gap: 8px; flex-wrap: wrap; } .bk small { flex-basis: 100%; color: var(--muted); }
 </style>
 </head>
 <body>
 <header class="top"><div class="mark" aria-hidden="true"></div><div><b>Visor HILAM</b><small>Visores de la suite HILAM</small></div></header>
 <input id="pick" type="file" accept=".html,.htm,text/html" hidden>
+<input id="pickBackup" type="file" accept=".json,application/json" hidden>
 <main id="home">
+  <section class="moved" id="moved" hidden>
+    <h2>Esta instalación quedó obsoleta</h2>
+    <p style="margin:0">Visor HILAM se cambió a una dirección nueva, de la organización: <b>suitehilam.github.io</b>. Esta app
+    sigue abriendo tus visores, pero ya no recibe mejoras. Lleva tus visores y revisiones a la nueva en tres pasos:</p>
+    <ol>
+      <li><b>Lleva tus visores:</b> se guardan en un archivo de respaldo (con tus revisiones y el control de calidad).
+        Compártelo a «Visor HILAM» nuevo o guárdalo en Archivos.<br><button class="btn primary" id="movedBackup">1 · Respaldar mis visores</button></li>
+      <li><b>Abre la app nueva</b> e instálala («Agregar a la pantalla principal» / «Instalar»). Allí toca
+        <b>Importar respaldo</b> y elige el archivo.<br><button class="btn primary" id="movedOpen">2 · Abrir la app nueva</button></li>
+      <li>Cuando veas tus proyectos en la app nueva, <b>desinstala esta</b> (mantén presionado su ícono → Desinstalar).</li>
+    </ol>
+  </section>
   <button class="btn primary open" id="openBtn">Abrir visor (.html)</button>
   <button class="btn scanbtn" id="scanBtn">Escanear QR de una pieza</button>
   <div class="store" id="store"></div>
   <div class="err" id="err" hidden></div>
   <h2>Proyectos</h2>
   <div id="projects"></div>
+  <h2>Respaldo</h2>
+  <div class="bk"><button class="btn" id="backupBtn">Respaldar mis visores</button><button class="btn" id="importBtn">Importar respaldo</button>
+    <small>Un archivo con todos los visores, revisiones y control de calidad de este teléfono: para no perderlos si se borra la app o para pasarlos a otro teléfono.</small></div>
   <h2>Cómo abrir un visor</h2>
   <ul class="help">
     <li><b>Compartir:</b> desde WhatsApp, Teams, correo o Archivos, toca el archivo del visor (<code>.html</code>) → Compartir → <b>Visor HILAM</b>.</li>
@@ -97,7 +117,11 @@
 <div id="msg" hidden></div>
 <script>
 "use strict";
-const APP_VERSION = "1.5.3";
+const APP_VERSION = "1.6.0";
+// La app se mudó a la organización: la instalación en la dirección antigua queda obsoleta y guía la mudanza (respaldo →
+// app nueva → importar). Lo guardado en un teléfono pertenece a la dirección de la app: sin respaldo se perdería.
+const NEW_HOME = "https://suitehilam.github.io/";
+const OBSOLETE = location.hostname === "gw86-ar.github.io" || /[?&]obsoleta\b/.test(location.search);
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmtDate = (t) => t ? new Date(t).toLocaleDateString("es-CL") : "";
@@ -123,6 +147,81 @@ const putFile = (rec) => tx("files", "readwrite", (s) => s.put(rec));
 const delFile = (id) => tx("files", "readwrite", (s) => s.delete(id));
 
 // almacenamiento persistente: sin él, Android puede borrar los datos de la app si el teléfono se queda sin espacio
+// ---- respaldo: un archivo .json con los visores (IndexedDB «hilam»), lo que los visores guardan en el teléfono
+// (localStorage: revisiones en terreno lf_ar:*, preferencias) y las fotos del control de calidad (IndexedDB «lf_quality»)
+const BACKUP_FORMAT = "visor-hilam-respaldo";
+function idbAll(name, store) {
+  return new Promise((ok) => {
+    let r; try { r = indexedDB.open(name); } catch (e) { ok([]); return; }
+    r.onupgradeneeded = () => { r.transaction.abort(); };            // no existe: no se crea
+    r.onerror = () => ok([]);
+    r.onsuccess = () => {
+      const d = r.result;
+      if (!d.objectStoreNames.contains(store)) { d.close(); ok([]); return; }
+      const q = d.transaction(store, "readonly").objectStore(store).getAll();
+      q.onsuccess = () => { d.close(); ok(q.result || []); }; q.onerror = () => { d.close(); ok([]); };
+    };
+  });
+}
+function idbPut(name, store, recs) {
+  return new Promise((ok, ko) => {
+    const r = indexedDB.open(name, 1);
+    r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains(store)) r.result.createObjectStore(store, { keyPath: "id" }); };
+    r.onerror = () => ko(r.error);
+    r.onsuccess = () => {
+      const d = r.result, t = d.transaction(store, "readwrite"), s = t.objectStore(store);
+      for (const x of recs) s.put(x);
+      t.oncomplete = () => { d.close(); ok(); }; t.onerror = () => { d.close(); ko(t.error); };
+    };
+  });
+}
+async function makeBackup() {
+  const files = await allFiles(), fotos = await idbAll("lf_quality", "fotos"), storage = {};
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); storage[k] = localStorage.getItem(k); } } catch (e) { /* sin almacenamiento */ }
+  if (!files.length && !Object.keys(storage).length) { msg("No hay visores guardados que respaldar."); return; }
+  const head = { formato: BACKUP_FORMAT, version: APP_VERSION, creado: new Date().toISOString(), origen: location.host };
+  // por partes: un visor puede pesar varios MB y así no se arma un solo texto gigante
+  const parts = [JSON.stringify(head).slice(0, -1), ',"storage":', JSON.stringify(storage), ',"fotos":[',
+    fotos.map((f) => JSON.stringify(f)).join(","), '],"files":['];
+  files.forEach((f, i) => parts.push((i ? "," : "") + JSON.stringify(f)));
+  parts.push("]}");
+  const d = new Date(), name = `Visores_HILAM_respaldo_${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}.json`;
+  const blob = new Blob(parts, { type: "application/json" }), file = new File([blob], name, { type: "application/json" });
+  const what = `${files.length} ${files.length === 1 ? "visor" : "visores"}, ${Object.keys(storage).filter((k) => /^lf_ar:/.test(k)).length} revisiones · ${kb(blob.size)}`;
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); msg("Respaldo listo: " + what + "."); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  msg(`Respaldo descargado (${what}): «${name}».`, 8000);
+}
+const isBackup = (name, text) => /\.json$/i.test(name || "") || /^\s*\{"formato"\s*:\s*"visor-hilam-respaldo"/.test(String(text).slice(0, 80));
+async function importBackup(text) {
+  let b; try { b = JSON.parse(text); } catch (e) { showError("El archivo no es un respaldo de Visor HILAM (no se pudo leer)."); return; }
+  if (!b || b.formato !== BACKUP_FORMAT || !Array.isArray(b.files)) { showError("El archivo no es un respaldo de Visor HILAM."); return; }
+  const files = b.files.filter((f) => f && typeof f.id === "string" && typeof f.html === "string" && typeof f.name === "string");
+  if (!confirm(`¿Importar el respaldo del ${fmtDate(b.creado)}? ${files.length} ${files.length === 1 ? "visor" : "visores"} y sus revisiones. ` +
+    "Lo que ya está en este teléfono no se borra.")) return;
+  const have = new Map((await allFiles()).map((f) => [f.id, f]));
+  let added = 0, kept = 0;
+  for (const f of files) {
+    const cur = have.get(f.id);
+    if (cur && (cur.opened || 0) >= (f.opened || 0)) { kept++; continue; }
+    // la confianza no se copia del respaldo (un archivo armado a mano podría marcarse confiable): se reconoce de nuevo
+    const info = recognize(f.name, f.html);
+    await putFile(Object.assign({}, f, { trusted: !!(info && info.trusted), rv: f.manual ? RV : 0 }));
+    added++;
+  }
+  let revs = 0;
+  try { for (const [k, v] of Object.entries(b.storage || {})) if (typeof v === "string" && localStorage.getItem(k) === null) { localStorage.setItem(k, v); if (/^lf_ar:/.test(k)) revs++; } } catch (e) { /* sin espacio */ }
+  const fotos = (b.fotos || []).filter((f) => f && typeof f.id === "string");
+  if (fotos.length) { const known = new Set((await idbAll("lf_quality", "fotos")).map((f) => f.id)); await idbPut("lf_quality", "fotos", fotos.filter((f) => !known.has(f.id))).catch(() => {}); }
+  await migrate();
+  showError(""); showHome();
+  msg(`Respaldo importado: ${added} ${added === 1 ? "visor" : "visores"}${kept ? ` (${kept} ya estaban)` : ""} y ${revs} revisiones.`, 8000);
+}
+
 async function persist() {
   const el = $("#store");
   if (!navigator.storage || !navigator.storage.persist) { el.textContent = ""; return; }
@@ -312,6 +411,7 @@ Proyectos: ${ps.join(" | ")}` : ""), f.code ? `${f.code} · ${f.pname}` : "");
 let blobUrl = null, curFileId = null, curTrusted = false;
 function showError(t) { const e = $("#err"); e.textContent = t; e.hidden = !t; if (t) { $("#project").hidden = true; $("#home").hidden = false; } }
 async function receive(name, html) {
+  if (isBackup(name, html)) { await importBackup(html); return; }
   let info = recognize(name, html);
   if (!info) {
     if (!confirm(`«${name}» no parece un visor HILAM. ¿Abrirlo igual? Se abrirá aislado: sin cámara ni acceso a los otros visores guardados.`)) return;
@@ -360,6 +460,14 @@ window.addEventListener("popstate", (e) => {
 });
 
 $("#openBtn").addEventListener("click", () => $("#pick").click());
+$("#backupBtn").addEventListener("click", () => makeBackup().catch((e) => showError("No se pudo armar el respaldo: " + e)));
+$("#importBtn").addEventListener("click", () => $("#pickBackup").click());
+$("#pickBackup").addEventListener("change", async (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) await importBackup(await f.text()); });
+if (OBSOLETE) {
+  $("#moved").hidden = false;
+  $("#movedBackup").addEventListener("click", () => makeBackup().catch((e) => showError("No se pudo armar el respaldo: " + e)));
+  $("#movedOpen").addEventListener("click", () => { window.open(NEW_HOME + "?importar=1", "_blank"); });
+}
 $("#pick").addEventListener("change", (e) => { const f = e.target.files[0]; if (f) openFile(f); e.target.value = ""; });
 
 // ---- archivo recibido: «Compartir» (lo guarda el service worker) o «Abrir con» (launchQueue)
@@ -455,7 +563,12 @@ window.addEventListener("message", (e) => {
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 (async () => {
   if (location.hash) history.replaceState(null, "", location.pathname + location.search);
-  if (new URLSearchParams(location.search).has("share")) history.replaceState(null, "", location.pathname);
+  const qs = new URLSearchParams(location.search);
+  if (qs.has("share")) history.replaceState(null, "", location.pathname);
+  if (qs.has("importar") && !OBSOLETE) {              // llegó desde la app antigua (mudanza)
+    history.replaceState(null, "", location.pathname);
+    setTimeout(() => { $("#importBtn").scrollIntoView({ block: "center" }); msg("Bienvenido a la nueva dirección. Instala la app y toca «Importar respaldo» para traer tus visores.", 12000); }, 300);
+  }
   await migrate();
   showHome();
   await takeInbox();

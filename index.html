@@ -25,6 +25,15 @@
   .btn { border: 1px solid var(--line2); background: var(--panel); padding: 9px 14px; border-radius: 8px; }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .btn.danger { color: #b42318; border-color: rgba(180,35,24,.35); }
+  .scanbtn { display: flex; width: 100%; justify-content: center; gap: 8px; padding: 13px; font-size: 15px; margin: 0 0 10px; }
+  #scan { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; flex-direction: column; }
+  #scan[hidden] { display: none; }
+  #scan video { flex: 1; min-height: 0; width: 100%; object-fit: cover; }
+  #scan .bar { padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: #101820; color: #fff; display: flex; gap: 10px; align-items: center; }
+  #scan .bar span { flex: 1; font-size: 13px; }
+  #scan .frame { position: absolute; left: 50%; top: 38%; width: 62vmin; height: 62vmin; transform: translate(-50%, -50%); border: 3px solid var(--accent); border-radius: 14px; pointer-events: none; }
+  #msg { position: fixed; left: 12px; right: 12px; bottom: calc(18px + env(safe-area-inset-bottom)); z-index: 30; background: #17212b; color: #fff; padding: 12px 14px; border-radius: 10px; font-size: 14px; }
+  #msg[hidden] { display: none; }
   main { max-width: 640px; margin: 0 auto; padding: 16px 16px 40px; }
   main[hidden] { display: none; }
   .open { display: flex; width: 100%; justify-content: center; gap: 8px; padding: 15px; font-size: 16px; margin: 2px 0 10px; }
@@ -66,6 +75,7 @@
 <input id="pick" type="file" accept=".html,.htm,text/html" hidden>
 <main id="home">
   <button class="btn primary open" id="openBtn">Abrir visor (.html)</button>
+  <button class="btn scanbtn" id="scanBtn">Escanear QR de una pieza</button>
   <div class="store" id="store"></div>
   <div class="err" id="err" hidden></div>
   <h2>Proyectos</h2>
@@ -76,15 +86,18 @@
     <li><b>Abrir visor:</b> el botón de arriba busca el archivo en el teléfono.</li>
     <li>Abre los visores de la suite: Láminas, Reporte de Control, Control de comentarios, Estudio de montaje y Truck Optimizer. Cada uno queda en su proyecto, con las revisiones hechas en terreno.</li>
     <li>Todo queda en este teléfono. No se sube a ningún servidor.</li>
-    <li><b>Calzar la cámara con QR</b> (Láminas): imprime el <a href="marcador.html" target="_blank">marcador QR</a> desde el PC, al 100 %, y pégalo en una esquina de la pieza.</li>
+    <li><b>Escanear QR de una pieza:</b> el QR de Cadwork lleva el GUID del proyecto y el n.º de producción. La app busca el visor de Láminas de ese proyecto y abre la pieza. Si el visor se exportó antes de esta versión, expórtalo de nuevo para que traiga el GUID.</li>
+    <li><b>Cámara</b> (Láminas, botón con ícono de cámara): realidad aumentada o escanear el QR de una pieza. En realidad aumentada, la pieza —o el proyecto con la pieza destacada— a escala real sobre el suelo, sin marcadores. Apunta al piso, toca para dejarla y recórrela; un dedo la mueve y dos la giran. Requiere «Servicios de Google Play para RA».</li>
   </ul>
   <p class="ver" id="ver"></p>
 </main>
 <main id="project" hidden></main>
 <div id="viewer" hidden></div>
+<div id="scan" hidden><video id="scanVideo" playsinline muted></video><div class="frame"></div><div class="bar"><span id="scanHint">Apunta al QR de la pieza</span><button class="btn" id="scanTyped">Escribir n.º</button><button class="btn" id="scanClose">Cerrar</button></div></div>
+<div id="msg" hidden></div>
 <script>
 "use strict";
-const APP_VERSION = "1.3.0";
+const APP_VERSION = "1.5.2";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmtDate = (t) => t ? new Date(t).toLocaleDateString("es-CL") : "";
@@ -132,7 +145,7 @@ function meta(html, name) {
 }
 function recognize(name, html) {
   const head = html.slice(0, 200000), title = ((head.match(/<title>([\s\S]*?)<\/title>/i) || [])[1] || "").trim();
-  let viewer = meta(head, "hilam-visor");
+  let viewer = meta(head, "hilam-visor"), generic = false;
   const fileCode = (name.match(/(?:^|_)([A-Z]{2})_(?:\d+|E[\w+-]+_v\d+)\.html?$/i) || [])[1];     // 2645_LF_05 · 2645_VC_E1-5_v02
   if (!viewer && fileCode && CODES[fileCode.toUpperCase()]) viewer = CODES[fileCode.toUpperCase()];
   if (!viewer) {
@@ -142,7 +155,7 @@ function recognize(name, html) {
     else if (/montaje|armado/i.test(title)) viewer = "montaje";
     else if (/Avance de obra/i.test(title)) viewer = "avance";                    // antes de «carga»: su título no dice «carga»
     else if (/carga en 3D|Truck Optimizer|Patio y bah/i.test(title)) viewer = "carga";
-    else if (/HILAM/.test(html)) viewer = "otro";
+    else if (/HILAM/.test(html)) { viewer = "otro"; generic = true; }   // solo dice «HILAM»: se guarda, pero se abre aislado
   }
   if (!viewer) return null;
   if (!VIEWERS[viewer]) viewer = "otro";
@@ -150,12 +163,12 @@ function recognize(name, html) {
   const clave = meta(head, "hilam-clave") || "";
   const version = meta(head, "hilam-version") || ((name.match(/_(v\d+)\.html?$/i) || [])[1] || "").toLowerCase();
   // proyecto: la marca hilam-proyecto («2645 · nombre»); si no, los datos de Láminas, el código del nombre del archivo o el título
-  let code = "", pname = "";
+  let code = "", pname = "", guid = "";
   const pm = meta(head, "hilam-proyecto");
   if (pm) { const m = pm.match(/^(\d{3,5})\s*·\s*(.*)$/); if (m) { code = m[1]; pname = m[2]; } else pname = pm; }
-  if (!pm) {
-    const m = html.match(/"project"\s*:\s*\{[^}]*\}/);
-    if (m) { try { const p = JSON.parse("{" + m[0] + "}").project; code = String(p.code || ""); pname = p.model || ""; } catch (e) { /* sin datos */ } }
+  {
+    const m = html.match(/"project"\s*:\s*\{(?:[^{}"]|"[^"]*")*\}/);   // datos de Láminas (el GUID lleva llaves entre comillas): código, modelo y GUID del proyecto
+    if (m) { try { const p = JSON.parse("{" + m[0] + "}").project; guid = normGuid(p.guid); if (!pm) { code = String(p.code || ""); pname = p.model || ""; } } catch (e) { /* sin datos */ } }
   }
   if (!code) code = (name.match(/^(\d{3,5})[_ -]/) || [])[1] || "";
   if (!pname) {                                         // archivos sin marca: lo que queda del título sin las palabras del tipo de visor
@@ -167,8 +180,11 @@ function recognize(name, html) {
     if (viewer === "avance" && !pm) pname = "";           // su título lleva el nombre corto del visor («TW»), no el del proyecto
   }
   const date = meta(head, "hilam-fecha") || ((html.match(/"created"\s*:\s*"([^"]{10})/) || [])[1]) || "";
-  return { viewer, code, pname, date, title, version, clave, trusted: true };
+  // confiable = con el origen de la app (cámara, revisiones, otros visores guardados). Basta la palabra «HILAM» para
+  // falsificar un visor «otro», así que ese caso se abre en sandbox: solo los tipos conocidos de la suite son confiables.
+  return { viewer, code, pname, date, title, version, clave, guid, trusted: !generic };
 }
+const normGuid = (g) => String(g || "").replace(/[{}\s]/g, "").toLowerCase();
 const projectKey = (r) => r.code || r.pname || "sin-proyecto";
 const verNum = (v) => parseInt(String(v || "").replace(/\D/g, ""), 10) || 0;
 
@@ -184,7 +200,7 @@ function allReviews() {
       const [, proj, piece] = k.split(":");
       const marks = Object.values(r.items || {});
       out.push({ key: k, viewer: r.viewer || "laminas", project: r.project || proj || "", piece: r.piece || ((piece || "").match(/^n(\d+)_/) || [])[1] || piece,
-        name: r.name || "", when: r.when, ok: marks.filter((m) => m === "ok").length, no: marks.filter((m) => m === "no").length, note: r.note || "" });
+        name: r.name || "", result: r.result || "", when: r.when, ok: marks.filter((m) => m === "ok").length, no: marks.filter((m) => m === "no").length, note: r.note || "" });
     }
   } catch (e) { /* sin almacenamiento */ }
   return out;
@@ -238,7 +254,7 @@ async function renderProject(key) {
     : `<p class="empty">Sin visores guardados.</p>`);
   h += `<h2>Revisiones en terreno</h2>` + (p.revs.length ? p.revs.map((r) =>
     `<div class="card" data-rev="${esc(r.key)}"><b><span class="tag ${r.viewer}">${esc(VIEWERS[r.viewer] || "Visor")}</span>${esc(r.piece)} ${esc(r.name)}</b>` +
-    `<small><span class="ok">✓ ${r.ok}</span> · <span class="no">✗ ${r.no}</span>${r.when ? " · " + fmtDate(r.when) : ""}${r.note ? " · " + esc(r.note.slice(0, 60)) : ""}</small>` +
+    `<small>${r.result ? `<b>${esc(({ conforme: "Conforme", no_conforme: "No conforme", retrabajo: "Retrabajo" })[r.result] || r.result)}</b> · ` : ""}<span class="ok">✓ ${r.ok}</span> · <span class="no">✗ ${r.no}</span>${r.when ? " · " + fmtDate(r.when) : ""}${r.note ? " · " + esc(r.note.slice(0, 60)) : ""}</small>` +
     `<span class="side"><button class="del" data-delrev="${esc(r.key)}" aria-label="Eliminar">✕</button></span></div>`).join("")
     : `<p class="empty">Sin revisiones. Se hacen en la ficha de cada pieza, dentro del visor.</p>`);
   h += `<p style="margin-top:26px"><button class="btn danger" data-act="delproject">Eliminar proyecto</button></p>`;
@@ -269,9 +285,12 @@ Proyectos: ${ps.join(" | ")}` : ""), f.code ? `${f.code} · ${f.pname}` : "");
     if (!ans || !ans.trim()) return;
     const m = ans.trim().match(/^(\d{3,5})\s*(?:·|-|\s)\s*(.*)$/), code = m ? m[1] : (/^\d{3,5}$/.test(ans.trim()) ? ans.trim() : ""), pname = m ? m[2] : (code ? "" : ans.trim());
     const known = (await projects()).find((x) => x.code && x.code === code);
-    await delFile(f.id);
+    // primero se guarda con el id nuevo y recién después se borra el anterior: si guardar falla (sin espacio), el
+    // visor no se pierde (antes se borraba primero)
+    const oldId = f.id;
     Object.assign(f, { code, pname: pname || (known ? known.name : ""), pkey: code || pname, manual: true });
     f.id = f.pkey + "|" + f.name; await putFile(f);
+    if (oldId !== f.id) await delFile(oldId);
     renderProject(curProject); return;
   }
   if (df) { e.stopPropagation(); const f = await getFile(df.dataset.delfile); if (f && confirm(`¿Eliminar «${f.name}» de este teléfono?`)) { await delFile(f.id); renderProject(curProject); } return; }
@@ -289,7 +308,7 @@ Proyectos: ${ps.join(" | ")}` : ""), f.code ? `${f.code} · ${f.pname}` : "");
 });
 
 // ---- abrir un visor
-let blobUrl = null;
+let blobUrl = null, curFileId = null, curTrusted = false;
 function showError(t) { const e = $("#err"); e.textContent = t; e.hidden = !t; if (t) { $("#project").hidden = true; $("#home").hidden = false; } }
 async function receive(name, html) {
   let info = recognize(name, html);
@@ -299,7 +318,7 @@ async function receive(name, html) {
   }
   showError("");
   const pkey = projectKey(info), rec = { id: pkey + "|" + name, name, html, size: html.length, viewer: info.viewer, code: info.code, pname: info.pname,
-    pkey, date: info.date, version: info.version || "", clave: info.clave || "", rv: RV, trusted: info.trusted, added: Date.now(), opened: Date.now() };
+    pkey, date: info.date, version: info.version || "", clave: info.clave || "", guid: info.guid || "", rv: RV, trusted: info.trusted, added: Date.now(), opened: Date.now() };
   await putFile(rec).catch(() => {});
   persist();
   show(rec);
@@ -316,22 +335,24 @@ function show(f, piece) {
   // Android vaciaba el marco (pantalla en blanco) en vez de cerrar el visor
   const old = $("#frame"); if (old) old.remove();
   const fr = document.createElement("iframe");
-  fr.id = "frame"; fr.title = "Visor HILAM"; fr.allow = "camera; fullscreen; web-share; clipboard-write"; fr.allowFullscreen = true;
+  fr.id = "frame"; fr.title = "Visor HILAM"; fr.allow = "camera; xr-spatial-tracking; fullscreen; web-share; clipboard-write"; fr.allowFullscreen = true;
   if (f.trusted === false) fr.setAttribute("sandbox", "allow-scripts allow-popups allow-modals allow-downloads allow-forms");
   fr.src = blobUrl + (piece ? "#" + encodeURIComponent(piece) : "");
   $("#viewer").appendChild(fr);
   $("#viewer").hidden = false;
-  document.title = f.name;
+  document.title = f.name; curFileId = f.id; curTrusted = f.trusted !== false;
   if (!history.state || !history.state.viewer) history.pushState({ viewer: true, project: f.pkey }, "", location.pathname + "#visor");
 }
 async function openFile(file) { receive(file.name, await file.text()); }
 function closeViewer() {
   $("#viewer").hidden = true; const fr = $("#frame"); if (fr) fr.remove();
   if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
-  document.title = "Visor HILAM";
+  document.title = "Visor HILAM"; curFileId = null;
 }
 // «atrás» de Android: cierra la cámara (si el visor la tiene abierta), luego el visor y luego el proyecto
 window.addEventListener("popstate", (e) => {
+  if (swallowPop) { swallowPop = false; const a = afterPop; afterPop = null; if (a) a(); return; }   // volver del escáner: no cierra nada
+  if (scanOpen) { stopScan(); return; }
   if (!$("#viewer").hidden) { closeViewer(); }
   const st = e.state || {};
   if (st.project) renderProject(st.project); else showHome();
@@ -354,6 +375,81 @@ if ("launchQueue" in window) {
   window.launchQueue.setConsumer(async (params) => { for (const h of params.files || []) { const f = await h.getFile(); await openFile(f); break; } });
 }
 
+// ---- escanear el QR de una pieza (formato de Cadwork: «cw#3066: {GUID del proyecto}» y «cw#1008: n.º de producción»)
+let scanOpen = false, scanStream = null, scanTimer = null, swallowPop = false, afterPop = null;
+function msg(t, ms) { const m = $("#msg"); m.textContent = t; m.hidden = !t; clearTimeout(msg.t); if (t) msg.t = setTimeout(() => { m.hidden = true; }, ms || 6000); }
+function parseQr(text) {
+  const t = String(text || "");
+  const guid = normGuid((t.match(/cw#3066\s*:\s*(\{?[0-9a-f-]{36}\}?)/i) || [])[1]);
+  const piece = (t.match(/cw#1008\s*:\s*(\d+)/i) || [])[1] || (/^\s*\d{1,6}\s*$/.test(t) ? t.trim() : "");
+  return { guid, piece };
+}
+// El visor de Láminas del proyecto del QR (por GUID); sin GUID en el QR, el del proyecto abierto o el último abierto.
+async function lamina(q) {
+  const ls = (await allFiles()).filter((f) => f.viewer === "laminas");
+  const newest = (a) => [...a].sort((x, y) => String(y.date || "").localeCompare(String(x.date || "")) || (y.added || 0) - (x.added || 0))[0];
+  if (q.guid) {
+    const m = ls.filter((f) => f.guid === q.guid);
+    if (m.length) return { f: newest(m) };
+    return { error: ls.some((f) => !f.guid)
+      ? "No encuentro ese proyecto. Si su visor de Láminas se exportó antes de que existiera el GUID, expórtalo de nuevo."
+      : "Ese QR es de un proyecto cuyo visor de Láminas no está en este teléfono." };
+  }
+  const cur = curProject ? ls.filter((f) => f.pkey === curProject) : [];
+  if (cur.length) return { f: newest(cur) };
+  if (ls.length) return { f: [...ls].sort((a, b) => (b.opened || 0) - (a.opened || 0))[0] };
+  return { error: "No hay un visor de Láminas guardado para abrir la pieza." };
+}
+async function goToPiece(text) {
+  const q = parseQr(text);
+  if (!q.piece) { msg("No reconozco ese QR. Debe traer «cw#1008: n.º de producción»."); return false; }
+  const r = await lamina(q);
+  if (r.error) { msg(r.error, 9000); return false; }
+  const f = r.f, fr = $("#frame");
+  if (fr && curFileId === f.id && !$("#viewer").hidden) { fr.contentWindow.postMessage({ hilam: "goto", ref: String(text) }, "*"); return true; }
+  f.opened = Date.now(); await putFile(f); show(f, q.piece);
+  return true;
+}
+function stopScan() {
+  scanOpen = false; clearInterval(scanTimer); scanTimer = null;
+  if (scanStream) { scanStream.getTracks().forEach((t) => t.stop()); scanStream = null; }
+  const v = $("#scanVideo"); v.srcObject = null; $("#scan").hidden = true;
+}
+function finishScan(text) {                            // cierra el escáner, vuelve a donde estaba y abre la pieza
+  stopScan(); swallowPop = true; afterPop = () => { goToPiece(text); };
+  history.back();
+}
+async function startScan() {
+  if (scanOpen) return;
+  const typed = () => { const t = prompt("Escribe el n.º de producción, o pega el texto del QR:"); return t && t.trim() ? t.trim() : ""; };
+  if (!("BarcodeDetector" in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const t = typed(); if (t) goToPiece(t); else msg("Este navegador no lee QR. Escribe el n.º de producción."); return;
+  }
+  let det;
+  try { det = new BarcodeDetector({ formats: ["qr_code"] }); } catch (e) { const t = typed(); if (t) goToPiece(t); return; }
+  try { scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 } }, audio: false }); }
+  catch (e) { msg("No se pudo abrir la cámara: revisa el permiso de la app."); return; }
+  scanOpen = true; history.pushState({ scan: true }, "", location.pathname + "#qr");
+  const v = $("#scanVideo"); v.srcObject = scanStream; $("#scan").hidden = false; await v.play().catch(() => {});
+  scanTimer = setInterval(async () => {
+    if (v.readyState < 2) return;
+    try {
+      const c = await det.detect(v), hit = c.find((x) => parseQr(x.rawValue).piece);
+      if (hit) finishScan(hit.rawValue); else if (c.length) $("#scanHint").textContent = "Ese QR no trae n.º de producción de Cadwork";
+    } catch (e) { /* cuadro sin QR */ }
+  }, 250);
+}
+$("#scanBtn").addEventListener("click", startScan);
+$("#scanClose").addEventListener("click", () => { if (scanOpen) { stopScan(); swallowPop = true; afterPop = null; history.back(); } });
+$("#scanTyped").addEventListener("click", () => { const t = prompt("Escribe el n.º de producción, o pega el texto del QR:"); if (t && t.trim()) finishScan(t.trim()); });
+// el visor de Láminas (dentro de la app) pide escanear: el resultado vuelve al visor abierto o abre el del otro proyecto
+// (solo el visor abierto y confiable: un archivo aislado o una página ajena no pueden encender la cámara)
+window.addEventListener("message", (e) => {
+  const fr = $("#frame");
+  if (!e.data || e.data.hilam !== "scan" || !fr || e.source !== fr.contentWindow || !curTrusted) return;
+  startScan();
+});
+
 // ---- inicio
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 (async () => {
@@ -366,15 +462,17 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catc
 // visores guardados por la versión anterior (sin proyecto ni tipo): se reconocen de nuevo
 // RV = versión de las reglas de reconocimiento: al subirla, lo guardado se reconoce de nuevo (tipo, proyecto, versión),
 // salvo lo que el usuario movió a mano (⇄), que nunca se toca.
-const RV = 3;
+const RV = 5;                // 5: un archivo que solo dice «HILAM» ya no es confiable
 async function migrate() {
   for (const f of await allFiles()) {
     if (f.pkey && (f.rv || 1) >= RV) continue;
     if (f.manual) { f.rv = RV; await putFile(f); continue; }
     const info = recognize(f.name, f.html) || { viewer: "otro", code: "", pname: "", date: "", trusted: false };
-    Object.assign(f, { viewer: info.viewer, code: info.code, pname: info.pname, date: info.date, version: info.version || "", clave: info.clave || "",
+    Object.assign(f, { viewer: info.viewer, code: info.code, pname: info.pname, date: info.date, version: info.version || "", clave: info.clave || "", guid: info.guid || "",
       trusted: info.trusted, pkey: projectKey(info), rv: RV, added: f.added || f.opened || Date.now() });
-    await delFile(f.id); f.id = f.pkey + "|" + f.name; await putFile(f);
+    const oldId = f.id; f.id = f.pkey + "|" + f.name;           // guardar antes de borrar el anterior (ver «mover»)
+    try { await putFile(f); } catch (e) { continue; }             // sin espacio: queda como estaba, se reintenta la próxima vez
+    if (oldId !== f.id) await delFile(oldId).catch(() => {});
   }
 }
 </script>

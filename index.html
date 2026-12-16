@@ -97,12 +97,13 @@
 <div id="msg" hidden></div>
 <script>
 "use strict";
-const APP_VERSION = "1.5.2";
+const APP_VERSION = "1.5.3";
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmtDate = (t) => t ? new Date(t).toLocaleDateString("es-CL") : "";
 const kb = (n) => n >= 1024 * 1024 ? (n / 1048576).toFixed(1).replace(".", ",") + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
-$("#ver").textContent = "Versión " + APP_VERSION + " · Desarrollado por Gerth Wandersleben";
+// reconocimiento de autoría (mismo texto que el plugin y las láminas)
+$("#ver").textContent = "Versión " + APP_VERSION + " · Desarrollado por Gerth Wandersleben, como iniciativa de la Subgerencia de Construcción en Madera de Arauco";
 
 // ---- almacenamiento (IndexedDB): visores guardados y el archivo recibido por «Compartir»
 function db() {

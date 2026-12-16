@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Visor HILAM",
   "short_name": "Visor HILAM",
-  "description": "Abre los visores HILAM (láminas de fabricación y otros de la suite): planos, 3D, anotaciones y cámara.",
+  "description": "Abre los visores HILAM (láminas de fabricación y otros de la suite): planos, 3D, anotaciones y cámara. Desarrollado por Gerth Wandersleben, iniciativa de la Subgerencia de Construcción en Madera de Arauco.",
   "lang": "es",
   "start_url": "./",
   "scope": "./",
